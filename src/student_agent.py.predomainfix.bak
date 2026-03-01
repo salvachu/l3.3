@@ -1,0 +1,345 @@
+
+import json
+
+import re
+
+
+
+
+
+class AssemblyAgent:
+
+    def __init__(self):
+
+        self.system_prompt = (
+
+            "You are an expert deterministic planner. "
+
+            "Solve only the final planning task in the prompt. "
+
+            "Return only a JSON object."
+
+        )
+
+        self.json_regex = re.compile(r"\{.*\}", re.DOTALL)
+
+
+
+    def _clean_token(self, x: str) -> str:
+
+        x = x.strip().lower()
+
+        x = re.sub(r"[^a-z0-9_ ]+", " ", x)
+
+        x = re.sub(r"\s+", " ", x).strip()
+
+        return x
+
+
+
+    def _canon_action(self, s: str) -> str | None:
+
+        s0 = s.strip()
+
+        s = self._clean_token(s0)
+
+        s = s.replace(" block", "")
+
+        s = s.replace(" object", "")
+
+
+
+        # already symbolic-ish
+
+        m = re.match(r"^\(?\s*engage_payload\s+([a-z0-9_]+)\s*\)?$", s)
+
+        if m:
+
+            return f"(engage_payload {m.group(1)})"
+
+
+
+        m = re.match(r"^\(?\s*release_payload\s+([a-z0-9_]+)\s*\)?$", s)
+
+        if m:
+
+            return f"(release_payload {m.group(1)})"
+
+
+
+        m = re.match(r"^\(?\s*mount_node\s+([a-z0-9_]+)\s+([a-z0-9_]+)\s*\)?$", s)
+
+        if m:
+
+            return f"(mount_node {m.group(1)} {m.group(2)})"
+
+
+
+        m = re.match(r"^\(?\s*unmount_node\s+([a-z0-9_]+)\s+([a-z0-9_]+)\s*\)?$", s)
+
+        if m:
+
+            return f"(unmount_node {m.group(1)} {m.group(2)})"
+
+
+
+        # natural language block-domain forms
+
+        m = re.match(r"^(pick up|pickup|engage payload)\s+(?:the\s+)?([a-z0-9_]+)$", s)
+
+        if m:
+
+            return f"(engage_payload {m.group(2)})"
+
+
+
+        m = re.match(r"^(put down|release payload)\s+(?:the\s+)?([a-z0-9_]+)$", s)
+
+        if m:
+
+            return f"(release_payload {m.group(2)})"
+
+
+
+        m = re.match(
+
+            r"^(stack|mount_node|mount node)\s+(?:the\s+)?([a-z0-9_]+)\s+(?:on top of|on)\s+(?:the\s+)?([a-z0-9_]+)$",
+
+            s,
+
+        )
+
+        if m:
+
+            return f"(mount_node {m.group(2)} {m.group(3)})"
+
+
+
+        m = re.match(
+
+            r"^(unstack|unmount_node|unmount node)\s+(?:the\s+)?([a-z0-9_]+)\s+(?:from on top of|from|off)\s+(?:the\s+)?([a-z0-9_]+)$",
+
+            s,
+
+        )
+
+        if m:
+
+            return f"(unmount_node {m.group(2)} {m.group(3)})"
+
+
+
+        # parenthesized but verbose
+
+        m = re.match(r"^\((.*?)\)$", s0.strip())
+
+        if m:
+
+            inner = self._canon_action(m.group(1))
+
+            if inner:
+
+                return inner
+
+
+
+        return None
+
+
+
+    def _extract_actions_from_text(self, text: str) -> list[str]:
+
+        actions = []
+
+
+
+        # 1) try line-by-line
+
+        for line in text.splitlines():
+
+            line = line.strip().strip(",")
+
+            if not line:
+
+                continue
+
+            a = self._canon_action(line)
+
+            if a:
+
+                actions.append(a)
+
+
+
+        # 2) try parenthesized substrings if still empty
+
+        if not actions:
+
+            for m in re.finditer(r"\([^()]+\)", text):
+
+                a = self._canon_action(m.group(0))
+
+                if a:
+
+                    actions.append(a)
+
+
+
+        # 3) try sentence chunks
+
+        if not actions:
+
+            chunks = re.split(r"[;\n]+", text)
+
+            for ch in chunks:
+
+                ch = ch.strip()
+
+                if not ch:
+
+                    continue
+
+                a = self._canon_action(ch)
+
+                if a:
+
+                    actions.append(a)
+
+
+
+        deduped = []
+
+        for a in actions:
+
+            if not deduped or deduped[-1] != a:
+
+                deduped.append(a)
+
+        return deduped
+
+
+
+    def _extract_actions(self, raw_text: str) -> list[str]:
+
+        raw_text = raw_text.strip()
+
+
+
+        json_match = self.json_regex.search(raw_text)
+
+        if json_match:
+
+            try:
+
+                obj = json.loads(json_match.group(0))
+
+                if isinstance(obj, dict) and "target_action_sequence" in obj:
+
+                    seq = obj["target_action_sequence"]
+
+                    if isinstance(seq, list):
+
+                        cleaned = []
+
+                        for x in seq:
+
+                            if isinstance(x, str) and x.strip():
+
+                                a = self._canon_action(x)
+
+                                if a:
+
+                                    cleaned.append(a)
+
+                        if cleaned:
+
+                            return cleaned
+
+            except Exception:
+
+                pass
+
+
+
+        return self._extract_actions_from_text(raw_text)
+
+
+
+    def solve(self, scenario_context: str, llm_engine_func) -> dict:
+
+        prompt = f"""{scenario_context}
+
+
+
+Solve ONLY the final unfinished task after the last [STATEMENT].
+
+
+
+Return ONLY valid JSON with this exact schema:
+
+{{
+
+  "target_action_sequence": [
+
+    "(engage_payload color)",
+
+    "(release_payload color)",
+
+    "(mount_node color color)",
+
+    "(unmount_node color color)"
+
+  ]
+
+}}
+
+
+
+Rules:
+
+- For block tasks, use ONLY these operator names exactly: engage_payload, release_payload, mount_node, unmount_node.
+
+- Use symbolic actions, not natural-language sentences.
+
+- Do not explain anything.
+
+- Do not use markdown.
+
+- Do not include extra keys.
+
+- Keep the plan concise and valid.
+
+"""
+
+
+
+        raw_response = llm_engine_func(
+
+            prompt=prompt,
+
+            system=self.system_prompt,
+
+            temperature=0.0,
+
+            do_sample=False,
+
+            enable_thinking=False,
+
+            max_new_tokens=128,
+
+        )
+
+
+
+        plan = self._extract_actions(raw_response)
+
+
+
+        return {
+
+            "complexity_level": len(plan),
+
+            "target_action_sequence": plan,
+
+        }
+

@@ -1,0 +1,45 @@
+
+# Python
+
+__pycache__/
+
+*.pyc
+
+*.pyo
+
+
+
+# Envs / caches
+
+.conda/
+
+.cache/
+
+.ipynb_checkpoints/
+
+
+
+# Model weights / local artifacts
+
+~/models/
+
+models/
+
+*.safetensors
+
+
+
+# Outputs / logs
+
+logs/
+
+outputs/
+
+submission.json
+
+
+
+# OS / editor
+
+.DS_Store
+

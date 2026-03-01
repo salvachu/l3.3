@@ -1,0 +1,461 @@
+
+import json
+
+import re
+
+
+
+
+
+class AssemblyAgent:
+
+    def __init__(self):
+
+        self.system_prompt = (
+
+            "You are an expert deterministic planner. "
+
+            "Continue plans exactly in the style shown by the examples."
+
+        )
+
+        self.json_regex = re.compile(r"\{.*\}", re.DOTALL)
+
+
+
+    def _clean_token(self, x: str) -> str:
+
+        x = x.strip().lower()
+
+        x = re.sub(r"[^a-z0-9_ ]+", " ", x)
+
+        x = re.sub(r"\s+", " ", x).strip()
+
+        return x
+
+
+
+    def _detect_domain(self, scenario_context: str) -> str:
+
+        s = scenario_context.lower()
+
+        if any(k in s for k in ["attack object", "feast object", "succumb object", "overcome object"]):
+
+            return "objects"
+
+        if any(k in s for k in ["pick up a block", "put down a block", "stack a block", "unmount_node a block", "mount_nodes"]):
+
+            return "blocks"
+
+        return "generic"
+
+
+
+    def _canon_action_blocks(self, s0: str) -> str | None:
+
+        s = self._clean_token(s0)
+
+        s = s.replace(" block", "")
+
+        s = s.replace("the hand is empty", "").strip()
+
+
+
+        m = re.match(r"^\(?\s*engage_payload\s+([a-z0-9_]+)\s*\)?$", s)
+
+        if m:
+
+            return f"(engage_payload {m.group(1)})"
+
+
+
+        m = re.match(r"^\(?\s*release_payload\s+([a-z0-9_]+)\s*\)?$", s)
+
+        if m:
+
+            return f"(release_payload {m.group(1)})"
+
+
+
+        m = re.match(r"^\(?\s*mount_node\s+([a-z0-9_]+)\s+([a-z0-9_]+)\s*\)?$", s)
+
+        if m:
+
+            return f"(mount_node {m.group(1)} {m.group(2)})"
+
+
+
+        m = re.match(r"^\(?\s*unmount_node\s+([a-z0-9_]+)\s+([a-z0-9_]+)\s*\)?$", s)
+
+        if m:
+
+            return f"(unmount_node {m.group(1)} {m.group(2)})"
+
+
+
+        m = re.match(r"^(pick up|pickup|engage payload)\s+(?:the\s+)?([a-z0-9_]+)$", s)
+
+        if m:
+
+            return f"(engage_payload {m.group(2)})"
+
+
+
+        m = re.match(r"^(put down|release payload)\s+(?:the\s+)?([a-z0-9_]+)$", s)
+
+        if m:
+
+            return f"(release_payload {m.group(2)})"
+
+
+
+        m = re.match(
+
+            r"^(stack|mount_node|mount node)\s+(?:the\s+)?([a-z0-9_]+)\s+(?:on top of|on)\s+(?:the\s+)?([a-z0-9_]+)$",
+
+            s,
+
+        )
+
+        if m:
+
+            return f"(mount_node {m.group(2)} {m.group(3)})"
+
+
+
+        m = re.match(
+
+            r"^(unstack|unmount_node|unmount node)\s+(?:the\s+)?([a-z0-9_]+)\s+(?:from on top of|from|off)\s+(?:the\s+)?([a-z0-9_]+)$",
+
+            s,
+
+        )
+
+        if m:
+
+            return f"(unmount_node {m.group(2)} {m.group(3)})"
+
+
+
+        return None
+
+
+
+    def _canon_action_objects(self, s0: str) -> str | None:
+
+        s = self._clean_token(s0)
+
+        s = s.replace("object ", "")
+
+
+
+        m = re.match(r"^\(?\s*attack\s+([a-z0-9_]+)\s*\)?$", s)
+
+        if m:
+
+            return f"(attack {m.group(1)})"
+
+
+
+        m = re.match(r"^\(?\s*succumb\s+([a-z0-9_]+)\s*\)?$", s)
+
+        if m:
+
+            return f"(succumb {m.group(1)})"
+
+
+
+        m = re.match(r"^\(?\s*overcome\s+([a-z0-9_]+)\s+([a-z0-9_]+)\s*\)?$", s)
+
+        if m:
+
+            return f"(overcome {m.group(1)} {m.group(2)})"
+
+
+
+        m = re.match(r"^\(?\s*feast\s+([a-z0-9_]+)\s+([a-z0-9_]+)\s*\)?$", s)
+
+        if m:
+
+            return f"(feast {m.group(1)} {m.group(2)})"
+
+
+
+        m = re.match(r"^attack\s+(?:object\s+)?([a-z0-9_]+)$", s)
+
+        if m:
+
+            return f"(attack {m.group(1)})"
+
+
+
+        m = re.match(r"^succumb\s+(?:object\s+)?([a-z0-9_]+)$", s)
+
+        if m:
+
+            return f"(succumb {m.group(1)})"
+
+
+
+        m = re.match(r"^overcome\s+(?:object\s+)?([a-z0-9_]+)\s+(?:from\s+)?(?:object\s+)?([a-z0-9_]+)$", s)
+
+        if m:
+
+            return f"(overcome {m.group(1)} {m.group(2)})"
+
+
+
+        m = re.match(r"^feast\s+(?:object\s+)?([a-z0-9_]+)\s+(?:from\s+)?(?:object\s+)?([a-z0-9_]+)$", s)
+
+        if m:
+
+            return f"(feast {m.group(1)} {m.group(2)})"
+
+
+
+        return None
+
+
+
+    def _canon_action(self, s0: str, domain: str) -> str | None:
+
+        if domain == "blocks":
+
+            a = self._canon_action_blocks(s0)
+
+            if a:
+
+                return a
+
+        elif domain == "objects":
+
+            a = self._canon_action_objects(s0)
+
+            if a:
+
+                return a
+
+        else:
+
+            for fn in (self._canon_action_blocks, self._canon_action_objects):
+
+                a = fn(s0)
+
+                if a:
+
+                    return a
+
+
+
+        m = re.match(r"^\((.*?)\)$", s0.strip())
+
+        if m:
+
+            return self._canon_action(m.group(1), domain)
+
+
+
+        return None
+
+
+
+    def _extract_actions_from_text(self, text: str, domain: str) -> list[str]:
+
+        if "[PLAN END]" in text:
+
+            text = text.split("[PLAN END]")[0]
+
+
+
+        actions = []
+
+
+
+        for line in text.splitlines():
+
+            line = line.strip().strip(",")
+
+            if not line:
+
+                continue
+
+            if line.startswith("["):
+
+                continue
+
+            a = self._canon_action(line, domain)
+
+            if a:
+
+                actions.append(a)
+
+
+
+        if not actions:
+
+            for m in re.finditer(r"\([^()]+\)", text):
+
+                a = self._canon_action(m.group(0), domain)
+
+                if a:
+
+                    actions.append(a)
+
+
+
+        if not actions:
+
+            chunks = re.split(r"[;\n]+", text)
+
+            for ch in chunks:
+
+                ch = ch.strip()
+
+                if not ch or ch.startswith("["):
+
+                    continue
+
+                a = self._canon_action(ch, domain)
+
+                if a:
+
+                    actions.append(a)
+
+
+
+        deduped = []
+
+        for a in actions:
+
+            if not deduped or deduped[-1] != a:
+
+                deduped.append(a)
+
+        return deduped
+
+
+
+    def _extract_actions(self, raw_text: str, domain: str) -> list[str]:
+
+        raw_text = raw_text.strip()
+
+        json_match = self.json_regex.search(raw_text)
+
+        if json_match:
+
+            try:
+
+                obj = json.loads(json_match.group(0))
+
+                if isinstance(obj, dict) and "target_action_sequence" in obj:
+
+                    seq = obj["target_action_sequence"]
+
+                    if isinstance(seq, list):
+
+                        cleaned = []
+
+                        for x in seq:
+
+                            if isinstance(x, str) and x.strip():
+
+                                a = self._canon_action(x, domain)
+
+                                if a:
+
+                                    cleaned.append(a)
+
+                        if cleaned:
+
+                            return cleaned
+
+            except Exception:
+
+                pass
+
+
+
+        return self._extract_actions_from_text(raw_text, domain)
+
+
+
+    def solve(self, scenario_context: str, llm_engine_func) -> dict:
+
+        domain = self._detect_domain(scenario_context)
+
+
+
+        if domain == "blocks":
+
+            extra = (
+
+                "Continue the unfinished final [PLAN] using the SAME natural-language action style as the block examples above. "
+
+                "Use actions like pick up / put down / mount_node / unmount_node exactly in the style shown."
+
+            )
+
+        elif domain == "objects":
+
+            extra = (
+
+                "Continue the unfinished final [PLAN] using the SAME natural-language action style as the object examples above. "
+
+                "Use actions like attack object x, succumb object x, feast object x from object y, overcome object x from object y."
+
+            )
+
+        else:
+
+            extra = "Continue the unfinished final [PLAN] exactly in the same action style shown in the examples."
+
+
+
+        prompt = f"""{scenario_context}
+
+
+
+{extra}
+
+
+
+Output ONLY the missing plan actions for the final unfinished task, one action per line.
+
+After finishing, output exactly:
+
+[PLAN END]
+
+"""
+
+
+
+        raw_response = llm_engine_func(
+
+            prompt=prompt,
+
+            system=self.system_prompt,
+
+            temperature=0.0,
+
+            do_sample=False,
+
+            enable_thinking=False,
+
+            max_new_tokens=96,
+
+        )
+
+
+
+        plan = self._extract_actions(raw_response, domain)
+
+
+
+        return {
+
+            "complexity_level": len(plan),
+
+            "target_action_sequence": plan,
+
+        }
+
